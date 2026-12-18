@@ -1,0 +1,10 @@
+{
+  "appId": "com.alexcrews.singinghead",
+  "appName": "Singing Head Studio",
+  "webDir": "www",
+  "bundledWebRuntime": false,
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#07090f"
+  }
+}
