@@ -1,0 +1,20 @@
+{
+  "name": "singing-head-studio",
+  "version": "1.0.0",
+  "description": "Mobile dark-mode vocal-tract Singing Head Studio powered by Pink Trombone AudioWorklet and Capacitor 9",
+  "private": true,
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "sync": "npx cap sync android",
+    "add:android": "npx cap add android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.0.0",
+    "@capacitor/core": "^9.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.0.0"
+  }
+}
