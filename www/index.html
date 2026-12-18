@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#07090f" />
+  <title>Singing Head Studio</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="pink-trombone.min.js" type="module"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="brand">
+        <span class="status-dot" id="engineStatusDot" aria-hidden="true"></span>
+        <h1>Singing Head Studio</h1>
+      </div>
+      <span class="badge" id="engineStatusText">Synth Idle</span>
+    </header>
+
+    <div class="error-banner" id="errorBanner" role="alert" hidden></div>
+
+    <main class="studio-main">
+      <!-- Live Wireframe Head Canvas -->
+      <section class="card canvas-card" aria-label="Singing head visualizer">
+        <canvas id="headCanvas"></canvas>
+        <div class="canvas-hud">
+          <span id="hudPitch">220 Hz (A3)</span>
+          <span id="hudVowel">Vowel: ah (ɑ)</span>
+          <span id="hudLevel">Level: 0%</span>
+        </div>
+      </section>
+
+      <!-- Backing Track Importer -->
+      <section class="card control-card">
+        <div class="card-title-row">
+          <h2>Backing Track</h2>
+          <span class="track-name" id="trackName">No track loaded</span>
+        </div>
+        <div class="btn-row">
+          <label class="btn btn-secondary file-label" for="backingInput">
+            Import .WAV / .MP3
+          </label>
+          <input id="backingInput" type="file" accept="audio/*,.wav,.mp3" hidden />
+          <button id="backingPlayBtn" class="btn btn-outline" type="button" disabled>
+            Play Track
+          </button>
+          <button id="backingStopBtn" class="btn btn-outline" type="button" disabled>
+            Stop
+          </button>
+        </div>
+      </section>
+
+      <!-- Live Audio Mixer -->
+      <section class="card control-card">
+        <h2>Live Mixer</h2>
+        <div class="slider-group">
+          <label for="backingVolume">
+            <span>Backing Track</span>
+            <output id="backingVolumeVal" for="backingVolume">80%</output>
+          </label>
+          <input id="backingVolume" type="range" min="0" max="150" value="80" step="1" />
+        </div>
+        <div class="slider-group">
+          <label for="synthVolume">
+            <span>Singing Head</span>
+            <output id="synthVolumeVal" for="synthVolume">90%</output>
+          </label>
+          <input id="synthVolume" type="range" min="0" max="150" value="90" step="1" />
+        </div>
+      </section>
+
+      <!-- Lyric / Melody & Vocal Controls -->
+      <section class="card control-card">
+        <div class="card-title-row">
+          <h2>Voice &amp; Melody</h2>
+          <div class="compact-actions">
+            <button id="singToggleBtn" class="btn btn-primary" type="button">
+              Sing
+            </button>
+            <button id="stopAllBtn" class="btn btn-outline" type="button">
+              Stop All
+            </button>
+          </div>
+        </div>
+
+        <div class="slider-group">
+          <label for="pitchSlider">
+            <span>Pitch</span>
+            <output id="pitchVal" for="pitchSlider">220 Hz</output>
+          </label>
+          <input id="pitchSlider" type="range" min="85" max="660" value="220" step="1" />
+        </div>
+
+        <div class="slider-group">
+          <label for="vibratoSlider">
+            <span>Vibrato</span>
+            <output id="vibratoVal" for="vibratoSlider">25%</output>
+          </label>
+          <input id="vibratoSlider" type="range" min="0" max="100" value="25" step="1" />
+        </div>
+
+        <div class="slider-group">
+          <label for="vowelSelectLabel">
+            <span id="vowelSelectLabel">Mouth / Vowel Shapes</span>
+          </label>
+          <div class="vowel-grid" id="vowelButtons">
+            <button type="button" class="chip active" data-vowel="ah">ah (ɑ)</button>
+            <button type="button" class="chip" data-vowel="eh">eh (e)</button>
+            <button type="button" class="chip" data-vowel="ee">ee (i)</button>
+            <button type="button" class="chip" data-vowel="oh">oh (ɔ)</button>
+            <button type="button" class="chip" data-vowel="oo">oo (u)</button>
+            <button type="button" class="chip" data-vowel="ae">ae (æ)</button>
+            <button type="button" class="chip" data-vowel="uh">uh (ə)</button>
+          </div>
+        </div>
+
+        <div class="slider-group">
+          <label for="lyricInput">
+            <span>Lyric / Vowel Sequence</span>
+            <output id="tempoVal" for="tempoSlider">110 BPM</output>
+          </label>
+          <input id="lyricInput" class="text-input" type="text" value="ah oh ee ah oo eh uh" placeholder="e.g. ah oh ee oo" />
+          <div class="seq-row">
+            <input id="tempoSlider" type="range" min="60" max="180" value="110" step="2" aria-label="Sequence tempo BPM" />
+            <button id="seqToggleBtn" class="btn btn-secondary" type="button">
+              Play Sequence
+            </button>
+          </div>
+        </div>
+
+        <details class="manual-tract">
+          <summary>Fine Vocal-Tract Controls</summary>
+          <div class="slider-group">
+            <label for="tongueIndexSlider">
+              <span>Tongue Position</span>
+              <output id="tongueIndexVal" for="tongueIndexSlider">14.9</output>
+            </label>
+            <input id="tongueIndexSlider" type="range" min="12" max="29" value="14.9" step="0.1" />
+          </div>
+          <div class="slider-group">
+            <label for="tongueDiamSlider">
+              <span>Tongue Height / Openness</span>
+              <output id="tongueDiamVal" for="tongueDiamSlider">2.8</output>
+            </label>
+            <input id="tongueDiamSlider" type="range" min="2.0" max="4.0" value="2.8" step="0.05" />
+          </div>
+          <div class="slider-group">
+            <label for="tensenessSlider">
+              <span>Voicing Tenseness</span>
+              <output id="tensenessVal" for="tensenessSlider">80%</output>
+            </label>
+            <input id="tensenessSlider" type="range" min="0" max="100" value="80" step="1" />
+          </div>
+        </details>
+      </section>
+
+      <!-- Recording & Export -->
+      <section class="card control-card export-card">
+        <div class="card-title-row">
+          <h2>Record &amp; Export</h2>
+          <span class="rec-timer" id="recTimer">00:00</span>
+        </div>
+        <div class="export-grid">
+          <button id="recordVideoBtn" class="btn btn-record" type="button">
+            Record Mixed Video (.webm)
+          </button>
+          <button id="recordVocalBtn" class="btn btn-record-alt" type="button">
+            Record Vocal Only (Audio)
+          </button>
+        </div>
+        <p class="helper-note" id="exportNote">
+          No recording cap or watermark. Video mixes the wireframe canvas with both audio tracks; Vocal Only captures the isolated synth bus.
+        </p>
+      </section>
+    </main>
+  </div>
+
+  <!-- Hidden Pink Trombone AudioWorklet custom element -->
+  <pink-trombone id="pinkTrombone" style="display:none;"></pink-trombone>
+
+  <script src="app.js"></script>
+</body>
+</html>
