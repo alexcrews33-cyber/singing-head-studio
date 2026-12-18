@@ -3,6 +3,11 @@
   "appName": "Singing Head Studio",
   "webDir": "www",
   "bundledWebRuntime": false,
+  "server": {
+    "url": "https://alexcrews33-cyber.github.io/singing-head-studio/www/",
+    "cleartext": false,
+    "allowNavigation": ["alexcrews33-cyber.github.io"]
+  },
   "android": {
     "allowMixedContent": false,
     "backgroundColor": "#07090f"
