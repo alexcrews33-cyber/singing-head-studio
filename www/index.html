@@ -28,26 +28,77 @@
           <span id="hudPitch">220 Hz (A3)</span>
           <span id="hudVowel">Vowel: ah (ɑ)</span>
           <span id="hudLevel">Level: 0%</span>
+          <span id="hudTracker">Tracker: Off</span>
         </div>
       </section>
 
-      <!-- Backing Track Importer -->
+      <!-- Universal Audio & Video Importer -->
       <section class="card control-card">
         <div class="card-title-row">
-          <h2>Backing Track</h2>
-          <span class="track-name" id="trackName">No track loaded</span>
+          <h2>Media Input (Audio / Video)</h2>
+          <span class="track-name" id="trackName">No media loaded</span>
         </div>
         <div class="btn-row">
           <label class="btn btn-secondary file-label" for="backingInput">
-            Import .WAV / .MP3
+            Import Audio / Video
           </label>
-          <input id="backingInput" type="file" accept="audio/*,.wav,.mp3" hidden />
+          <input id="backingInput" type="file" accept="audio/*,video/*" hidden />
           <button id="backingPlayBtn" class="btn btn-outline" type="button" disabled>
-            Play Track
+            Play Media
           </button>
           <button id="backingStopBtn" class="btn btn-outline" type="button" disabled>
             Stop
           </button>
+        </div>
+        <p class="helper-note" id="mediaModeNote">
+          Supports .mp3, .wav, .m4a, .ogg, .flac, .mp4, .webm, .mov (auto-falls back to streaming playback if decodeAudioData cannot parse a container).
+        </p>
+      </section>
+
+      <!-- Auto-Sing Audio-to-Synth Tracker -->
+      <section class="card control-card tracker-card">
+        <div class="card-title-row">
+          <h2>Auto-Sing Tracker</h2>
+          <span class="badge" id="trackerModeBadge">Idle</span>
+        </div>
+
+        <div class="tracker-btn-grid">
+          <button id="autoSingBtn" class="btn btn-primary" type="button" disabled>
+            Play &amp; Auto-Sing
+          </button>
+          <button id="isolatedSynthBtn" class="btn btn-record-alt" type="button" disabled>
+            Generate Isolated Synth
+          </button>
+          <button id="micFollowBtn" class="btn btn-secondary" type="button">
+            Live Mic Follow
+          </button>
+        </div>
+
+        <div class="slider-group tracker-sliders">
+          <label for="gateSlider">
+            <span>Noise Gate / Pitch Sensitivity</span>
+            <output id="gateVal" for="gateSlider">18%</output>
+          </label>
+          <input id="gateSlider" type="range" min="1" max="80" value="18" step="1" />
+        </div>
+
+        <div class="tracker-row-2col">
+          <div class="slider-group">
+            <label for="smoothingSlider">
+              <span>Smoothing</span>
+              <output id="smoothingVal" for="smoothingSlider">72%</output>
+            </label>
+            <input id="smoothingSlider" type="range" min="0" max="95" value="72" step="1" />
+          </div>
+
+          <div class="slider-group">
+            <span class="field-label">Octave Shift</span>
+            <div class="octave-group" id="octaveButtons" role="group" aria-label="Octave Shift">
+              <button type="button" class="chip octave-chip" data-octave="-1">-1</button>
+              <button type="button" class="chip octave-chip active" data-octave="0">0</button>
+              <button type="button" class="chip octave-chip" data-octave="1">+1</button>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -134,16 +185,16 @@
           <div class="slider-group">
             <label for="tongueIndexSlider">
               <span>Tongue Position</span>
-              <output id="tongueIndexVal" for="tongueIndexSlider">14.9</output>
+              <output id="tongueIndexVal" for="tongueIndexSlider">12.0</output>
             </label>
-            <input id="tongueIndexSlider" type="range" min="12" max="29" value="14.9" step="0.1" />
+            <input id="tongueIndexSlider" type="range" min="12" max="29" value="12.0" step="0.1" />
           </div>
           <div class="slider-group">
             <label for="tongueDiamSlider">
               <span>Tongue Height / Openness</span>
-              <output id="tongueDiamVal" for="tongueDiamSlider">2.8</output>
+              <output id="tongueDiamVal" for="tongueDiamSlider">2.05</output>
             </label>
-            <input id="tongueDiamSlider" type="range" min="2.0" max="4.0" value="2.8" step="0.05" />
+            <input id="tongueDiamSlider" type="range" min="2.0" max="4.0" value="2.05" step="0.05" />
           </div>
           <div class="slider-group">
             <label for="tensenessSlider">
@@ -175,6 +226,9 @@
       </section>
     </main>
   </div>
+
+  <!-- Hidden fallback media element for video/audio containers that decodeAudioData can't parse -->
+  <video id="mediaFallback" playsinline loop style="display:none;"></video>
 
   <!-- Hidden Pink Trombone AudioWorklet custom element -->
   <pink-trombone id="pinkTrombone" style="display:none;"></pink-trombone>
