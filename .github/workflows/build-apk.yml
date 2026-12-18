@@ -1,6 +1,8 @@
 name: Build Android APK
 
 on:
+  pull_request:
+    branches: [ main ]
   push:
     branches: [ main ]
   workflow_dispatch:
@@ -24,14 +26,17 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Ensure Pink Trombone AudioWorklet files exist in www/
+      - name: Verify Pink Trombone AudioWorklet files exist in www/
         run: |
-          if [ ! -f "www/pink-trombone.min.js" ]; then
-            curl -fsSL "https://raw.githubusercontent.com/zakaton/Pink-Trombone/master/pink-trombone.min.js" -o "www/pink-trombone.min.js"
-          fi
-          if [ ! -f "www/pink-trombone-worklet-processor.min.js" ]; then
-            curl -fsSL "https://raw.githubusercontent.com/zakaton/Pink-Trombone/master/pink-trombone-worklet-processor.min.js" -o "www/pink-trombone-worklet-processor.min.js"
-          fi
+          for file in \
+            www/pink-trombone.min.js \
+            www/pink-trombone-worklet-processor.min.js
+          do
+            if [ ! -s "$file" ]; then
+              echo "::error file=$file::Required Pink Trombone asset is missing or empty. Add the upstream JavaScript file to www/ before building Android."
+              exit 1
+            fi
+          done
 
       - name: Install dependencies
         run: npm install
@@ -44,6 +49,24 @@ jobs:
 
       - name: Sync Capacitor Android project
         run: npx cap sync android
+
+      - name: Verify Pink Trombone assets were copied to Android
+        run: |
+          for file in \
+            pink-trombone.min.js \
+            pink-trombone-worklet-processor.min.js
+          do
+            source="www/$file"
+            destination="android/app/src/main/assets/public/$file"
+            if [ ! -s "$destination" ]; then
+              echo "::error file=$destination::Capacitor did not copy the required Pink Trombone asset into Android's public assets."
+              exit 1
+            fi
+            if ! cmp -s "$source" "$destination"; then
+              echo "::error file=$destination::Android's Pink Trombone asset does not match $source."
+              exit 1
+            fi
+          done
 
       - name: Build Debug APK
         working-directory: android
