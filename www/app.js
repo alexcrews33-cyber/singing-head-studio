@@ -13,11 +13,14 @@
   };
 
   const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+  const MIN_PITCH_HZ = 80;
+  const MAX_PITCH_HZ = 800;
 
   // DOM Elements
   const canvas = document.getElementById("headCanvas");
   const ctx = canvas.getContext("2d");
   const pinkTromboneEl = document.getElementById("pinkTrombone");
+  const mediaFallback = document.getElementById("mediaFallback");
 
   const statusDot = document.getElementById("engineStatusDot");
   const statusText = document.getElementById("engineStatusText");
@@ -26,11 +29,27 @@
   const hudPitch = document.getElementById("hudPitch");
   const hudVowel = document.getElementById("hudVowel");
   const hudLevel = document.getElementById("hudLevel");
+  const hudTracker = document.getElementById("hudTracker");
 
   const backingInput = document.getElementById("backingInput");
   const backingPlayBtn = document.getElementById("backingPlayBtn");
   const backingStopBtn = document.getElementById("backingStopBtn");
   const trackNameEl = document.getElementById("trackName");
+  const mediaModeNote = document.getElementById("mediaModeNote");
+
+  const autoSingBtn = document.getElementById("autoSingBtn");
+  const isolatedSynthBtn = document.getElementById("isolatedSynthBtn");
+  const micFollowBtn = document.getElementById("micFollowBtn");
+  const muteBackingToggle = document.getElementById("muteBackingToggle");
+  const trackerModeBadge = document.getElementById("trackerModeBadge");
+  const trackerAnalysisBar = document.getElementById("trackerAnalysisBar");
+  const trackerAnalysisText = document.getElementById("trackerAnalysisText");
+  const trackerProgress = document.getElementById("trackerProgress");
+  const gateSlider = document.getElementById("gateSlider");
+  const gateVal = document.getElementById("gateVal");
+  const smoothingSlider = document.getElementById("smoothingSlider");
+  const smoothingVal = document.getElementById("smoothingVal");
+  const octaveButtons = document.getElementById("octaveButtons");
 
   const backingVolume = document.getElementById("backingVolume");
   const backingVolumeVal = document.getElementById("backingVolumeVal");
@@ -64,19 +83,45 @@
   // Audio Graph State
   let audioCtx = null;
   let synthGain = null;
+  let backingPreGain = null;
   let backingGain = null;
   let synthAnalyser = null;
+  let backingAnalyser = null;
   let mixDest = null;
   let isolatedSynthDest = null;
+  let mediaElementSourceNode = null;
+
+  // Mic Tracking State
+  let micStream = null;
+  let micSourceNode = null;
+  let micAnalyser = null;
+  let isMicFollowing = false;
 
   let ptElementReady = false;
   let ptAudioReady = false;
   let isSinging = false;
 
-  // Backing Track State
+  // Universal Media State
+  let mediaMode = "none"; // "none" | "buffer" | "element"
   let backingBuffer = null;
   let backingSource = null;
+  let mediaObjectUrl = null;
   let isBackingPlaying = false;
+  let savedBackingVol = Number(backingVolume.value);
+  let lastMediaName = "";
+
+  // Auto-Sing Tracker State
+  let trackerMode = "idle"; // "idle" | "auto" | "isolated" | "mic"
+  let octaveShift = 0;
+  let analyzedFrames = null; // Pre-analyzed frames for buffer mode
+  let mediaStartAudioTime = 0;
+  let smoothedPitchHz = Number(pitchSlider.value);
+  let smoothedRms = 0;
+  let smoothedCentroid = 900;
+  let lastDetectedVowel = "ah";
+  let vowelHoldCount = 0;
+  let trackerTimeBuf = new Float32Array(2048);
+  let trackerFreqBuf = new Uint8Array(1024);
 
   // Sequence State
   let seqInterval = null;
@@ -93,7 +138,7 @@
   let currentTongueIndex = VOWEL_PRESETS.ah.index;
   let currentTongueDiam = VOWEL_PRESETS.ah.diameter;
 
-  // Analyser Buffers
+  // Synth Analyser Buffers
   let timeDomainData = null;
   let freqData = null;
 
@@ -117,7 +162,7 @@
   function showError(message) {
     errorBanner.textContent = message;
     errorBanner.hidden = false;
-    setStatus("error", "Synth Error");
+    setStatus("error", "Alert");
   }
 
   function clearError() {
@@ -131,10 +176,36 @@
   }
 
   function hzToNote(hz) {
-    const midi = Math.round(69 + 12 * Math.log2(hz / 440));
+    const clamped = Math.max(20, hz);
+    const midi = Math.round(69 + 12 * Math.log2(clamped / 440));
     const note = NOTE_NAMES[((midi % 12) + 12) % 12];
     const octave = Math.floor(midi / 12) - 1;
     return `${note}${octave}`;
+  }
+
+  function clampPitchForSynth(hz) {
+    return Math.min(MAX_PITCH_HZ, Math.max(MIN_PITCH_HZ, hz));
+  }
+
+  function setTrackerBadge(mode) {
+    trackerMode = mode;
+    if (mode === "auto") {
+      trackerModeBadge.textContent = "Auto-Sing";
+      trackerModeBadge.className = "badge active";
+      hudTracker.textContent = "Tracker: Auto";
+    } else if (mode === "isolated") {
+      trackerModeBadge.textContent = "Isolated Synth";
+      trackerModeBadge.className = "badge isolated";
+      hudTracker.textContent = "Tracker: Isolated";
+    } else if (mode === "mic") {
+      trackerModeBadge.textContent = "Live Mic";
+      trackerModeBadge.className = "badge mic";
+      hudTracker.textContent = "Tracker: Mic";
+    } else {
+      trackerModeBadge.textContent = "Idle";
+      trackerModeBadge.className = "badge";
+      hudTracker.textContent = "Tracker: Off";
+    }
   }
 
   async function ensureAudioGraph() {
@@ -147,10 +218,22 @@
       audioCtx = new AudioContextCtor();
 
       synthGain = audioCtx.createGain();
+      backingPreGain = audioCtx.createGain();
+      backingPreGain.gain.value = 1.0;
       backingGain = audioCtx.createGain();
+
       synthAnalyser = audioCtx.createAnalyser();
       synthAnalyser.fftSize = 1024;
       synthAnalyser.smoothingTimeConstant = 0.72;
+
+      // Tap backingPreGain BEFORE backingGain so muting the backing track
+      // never silences the Auto-Sing Tracker!
+      backingAnalyser = audioCtx.createAnalyser();
+      backingAnalyser.fftSize = 2048;
+      backingAnalyser.smoothingTimeConstant = 0.35;
+
+      trackerTimeBuf = new Float32Array(backingAnalyser.fftSize);
+      trackerFreqBuf = new Uint8Array(backingAnalyser.frequencyBinCount);
 
       timeDomainData = new Uint8Array(synthAnalyser.fftSize);
       freqData = new Uint8Array(synthAnalyser.frequencyBinCount);
@@ -159,9 +242,11 @@
       isolatedSynthDest = audioCtx.createMediaStreamDestination();
 
       synthGain.gain.value = Number(synthVolume.value) / 100;
-      backingGain.gain.value = Number(backingVolume.value) / 100;
+      backingGain.gain.value = muteBackingToggle.checked ? 0 : Number(backingVolume.value) / 100;
 
-      // Backing track -> speakers + mixed video recorder bus
+      // Backing track -> preGain -> analyser (for tracking) & backingGain -> speakers + mixed video bus
+      backingPreGain.connect(backingAnalyser);
+      backingPreGain.connect(backingGain);
       backingGain.connect(audioCtx.destination);
       backingGain.connect(mixDest);
 
@@ -192,7 +277,6 @@
       clearError();
       setStatus("ready", "Loading Worklet...");
 
-      // Wait briefly for the element's load event if not fired yet
       if (!ptElementReady) {
         await new Promise((resolve) => {
           const onLoad = () => {
@@ -207,7 +291,6 @@
       await pinkTromboneEl.setAudioContext(audioCtx);
       pinkTromboneEl.connect(synthAnalyser);
 
-      // Ensure initial synth parameters match UI
       applyPitch(Number(pitchSlider.value));
       applyVibrato(Number(vibratoSlider.value));
       applyTenseness(Number(tensenessSlider.value));
@@ -225,12 +308,22 @@
     }
   }
 
-  function applyPitch(hz) {
-    currentPitchHz = hz;
-    pitchVal.textContent = `${Math.round(hz)} Hz`;
-    hudPitch.textContent = `${Math.round(hz)} Hz (${hzToNote(hz)})`;
+  function applyBackingGain() {
+    if (!backingGain || !audioCtx) return;
+    const gainValue = muteBackingToggle.checked ? 0 : Number(backingVolume.value) / 100;
+    backingGain.gain.setTargetAtTime(gainValue, audioCtx.currentTime, 0.02);
+  }
+
+  function applyPitch(hz, updateSlider = false) {
+    const clamped = clampPitchForSynth(hz);
+    currentPitchHz = clamped;
+    pitchVal.textContent = `${Math.round(clamped)} Hz`;
+    hudPitch.textContent = `${Math.round(clamped)} Hz (${hzToNote(clamped)})`;
+    if (updateSlider) {
+      pitchSlider.value = Math.round(clamped);
+    }
     if (ptAudioReady && pinkTromboneEl.frequency) {
-      pinkTromboneEl.frequency.setTargetAtTime(hz, audioCtx.currentTime, 0.02);
+      pinkTromboneEl.frequency.setTargetAtTime(clamped, audioCtx.currentTime, 0.02);
     }
   }
 
@@ -283,7 +376,7 @@
 
   async function startSinging() {
     const ok = await ensurePinkTromboneReady();
-    if (!ok) return;
+    if (!ok) return false;
     if (!isSinging) {
       pinkTromboneEl.start();
       if (pinkTromboneEl.intensity) {
@@ -294,6 +387,7 @@
       singToggleBtn.classList.add("playing");
       setStatus("active", "Singing");
     }
+    return true;
   }
 
   function stopSinging() {
@@ -350,9 +444,10 @@
       stopSequence();
       return;
     }
-    const ok = await ensurePinkTromboneReady();
+    stopAutoSing();
+    stopMicFollow();
+    const ok = await startSinging();
     if (!ok) return;
-    await startSinging();
 
     const melodyRatios = [1, 1.122, 1.26, 1.189, 1.498, 1.26, 1.122, 1];
     const baseHz = Number(pitchSlider.value);
@@ -362,10 +457,9 @@
       const tokens = parseLyricTokens();
       const vowelKey = tokens[seqStep % tokens.length];
       const ratio = melodyRatios[seqStep % melodyRatios.length];
-      const nextHz = Math.min(660, Math.max(85, baseHz * ratio));
+      const nextHz = clampPitchForSynth(baseHz * ratio);
       applyVowel(vowelKey);
-      applyPitch(nextHz);
-      pitchSlider.value = Math.round(nextHz);
+      applyPitch(nextHz, true);
       seqStep += 1;
     };
 
@@ -375,38 +469,422 @@
     seqToggleBtn.textContent = "Stop Sequence";
   }
 
-  // Backing Track Import & Playback
+  // =========================================================
+  // Pitch Detection (Autocorrelation) & Vowel Mapping
+  // =========================================================
+  function computeRms(buf) {
+    let sum = 0;
+    for (let i = 0; i < buf.length; i++) {
+      const s = buf[i];
+      sum += s * s;
+    }
+    return Math.sqrt(sum / buf.length);
+  }
+
+  // Normalized autocorrelation pitch detector for 80–800 Hz
+  function detectPitchAutocorrelation(buf, sampleRate) {
+    const size = buf.length;
+    const minLag = Math.max(2, Math.floor(sampleRate / MAX_PITCH_HZ));
+    const maxLag = Math.min(Math.floor(size / 2), Math.floor(sampleRate / MIN_PITCH_HZ));
+    if (maxLag <= minLag) return -1;
+
+    // Subtract DC offset
+    let mean = 0;
+    for (let i = 0; i < size; i++) mean += buf[i];
+    mean /= size;
+
+    let bestLag = -1;
+    let bestCorr = 0;
+    const windowSize = size - maxLag;
+
+    // Compute lag 0 energy for normalization
+    let energy0 = 0;
+    for (let i = 0; i < windowSize; i++) {
+      const v = buf[i] - mean;
+      energy0 += v * v;
+    }
+    if (energy0 < 1e-6) return -1;
+
+    const corrs = new Float32Array(maxLag + 1);
+    for (let lag = minLag; lag <= maxLag; lag++) {
+      let num = 0;
+      let den2 = 0;
+      for (let i = 0; i < windowSize; i++) {
+        const a = buf[i] - mean;
+        const b = buf[i + lag] - mean;
+        num += a * b;
+        den2 += b * b;
+      }
+      const denom = Math.sqrt(energy0 * den2) + 1e-9;
+      const corr = num / denom;
+      corrs[lag] = corr;
+      if (corr > bestCorr) {
+        bestCorr = corr;
+        bestLag = lag;
+      }
+    }
+
+    // Require clear periodicity threshold
+    if (bestLag <= 0 || bestCorr < 0.36) return -1;
+
+    // Parabolic interpolation around peak lag for smooth sub-sample frequency
+    const left = bestLag > minLag ? corrs[bestLag - 1] : corrs[bestLag];
+    const center = corrs[bestLag];
+    const right = bestLag < maxLag ? corrs[bestLag + 1] : corrs[bestLag];
+    const denom = left - 2 * center + right;
+    const shift = Math.abs(denom) > 1e-6 ? 0.5 * (left - right) / denom : 0;
+    const refinedLag = Math.max(minLag, Math.min(maxLag, bestLag + shift));
+
+    const freq = sampleRate / refinedLag;
+    if (!Number.isFinite(freq) || freq < MIN_PITCH_HZ || freq > MAX_PITCH_HZ) return -1;
+    return freq;
+  }
+
+  // Map spectral centroid + band energy ratios to one of the 7 vowel presets
+  function mapSpectrumToVowel(freqBytes, sampleRate) {
+    const nyquist = sampleRate * 0.5;
+    const binHz = nyquist / freqBytes.length;
+
+    let totalWeight = 0;
+    let weightedHz = 0;
+    let lowE = 0; // 180–550 Hz (F1 low / oo, ee)
+    let midLowE = 0; // 550–1050 Hz (F1 open / ah, oh)
+    let midHighE = 0; // 1050–1950 Hz (F2 back/mid / ae, uh)
+    let highE = 0; // 1950–3400 Hz (F2 front / ee, eh)
+
+    const maxBin = Math.min(freqBytes.length - 1, Math.floor(4200 / binHz));
+    for (let i = 1; i <= maxBin; i++) {
+      const mag = freqBytes[i] / 255;
+      const hz = i * binHz;
+      totalWeight += mag;
+      weightedHz += mag * hz;
+      if (hz >= 180 && hz < 550) lowE += mag;
+      else if (hz >= 550 && hz < 1050) midLowE += mag;
+      else if (hz >= 1050 && hz < 1950) midHighE += mag;
+      else if (hz >= 1950 && hz <= 3400) highE += mag;
+    }
+
+    const centroid = totalWeight > 0.01 ? weightedHz / totalWeight : 900;
+    const norm = Math.max(0.001, lowE + midLowE + midHighE + highE);
+    const l = lowE / norm;
+    const ml = midLowE / norm;
+    const mh = midHighE / norm;
+    const h = highE / norm;
+
+    let vowel = "uh";
+    if (l > 0.44 && h < 0.16) {
+      vowel = "oo";
+    } else if (h > 0.28 && l >= 0.22) {
+      vowel = "ee";
+    } else if (h > 0.24 && mh > 0.26) {
+      vowel = "eh";
+    } else if (ml > 0.36 && mh > 0.24) {
+      vowel = "ae";
+    } else if (ml > 0.38 && l > 0.22) {
+      vowel = "oh";
+    } else if (ml > 0.34 && centroid > 750 && centroid < 1550) {
+      vowel = "ah";
+    } else if (centroid < 680) {
+      vowel = "oo";
+    } else if (centroid < 980) {
+      vowel = "oh";
+    } else if (centroid < 1300) {
+      vowel = "ah";
+    } else if (centroid < 1650) {
+      vowel = "uh";
+    } else if (centroid < 2050) {
+      vowel = "eh";
+    } else {
+      vowel = "ee";
+    }
+
+    return { vowel, centroid };
+  }
+
+  // Offline fast analysis for decoded AudioBuffer (gives rock-solid frame map)
+  async function analyzeAudioBuffer(buffer) {
+    const channelData = buffer.getChannelData(0);
+    const sampleRate = buffer.sampleRate;
+    const hopSec = 0.04; // 25 Hz frame rate
+    const hopSamples = Math.max(256, Math.round(sampleRate * hopSec));
+    const frameSize = 2048;
+    const totalFrames = Math.max(1, Math.floor((channelData.length - frameSize) / hopSamples));
+    const frames = new Array(totalFrames);
+
+    trackerAnalysisBar.hidden = false;
+    trackerAnalysisText.textContent = "Analyzing pitch & vowel contour...";
+    trackerProgress.value = 0;
+
+    const frameSlice = new Float32Array(frameSize);
+    const fakeFreqBins = new Uint8Array(64);
+    const chunkSize = 80;
+
+    for (let f = 0; f < totalFrames; f++) {
+      const start = f * hopSamples;
+      for (let i = 0; i < frameSize; i++) {
+        frameSlice[i] = channelData[start + i] || 0;
+      }
+
+      const rms = computeRms(frameSlice);
+      let hz = -1;
+      let vowel = "ah";
+      if (rms > 0.01) {
+        hz = detectPitchAutocorrelation(frameSlice, sampleRate);
+        // Estimate spectral band balance quickly via zero-crossing + low/high energy split
+        let zcr = 0;
+        let diffEnergy = 0;
+        for (let i = 1; i < frameSize; i++) {
+          const cur = frameSlice[i];
+          const prev = frameSlice[i - 1];
+          if ((cur >= 0 && prev < 0) || (cur < 0 && prev >= 0)) zcr += 1;
+          const d = cur - prev;
+          diffEnergy += d * d;
+        }
+        const zcrRate = zcr / frameSize;
+        const bright = Math.min(1, Math.sqrt(diffEnergy / frameSize) / (rms + 1e-6));
+        const pseudoCentroid = 380 + zcrRate * 4800 * 0.55 + bright * 1450;
+
+        if (pseudoCentroid < 680) vowel = "oo";
+        else if (pseudoCentroid < 940) vowel = "oh";
+        else if (pseudoCentroid < 1220) vowel = "ah";
+        else if (pseudoCentroid < 1520) vowel = "ae";
+        else if (pseudoCentroid < 1820) vowel = "uh";
+        else if (pseudoCentroid < 2200) vowel = "eh";
+        else vowel = "ee";
+      }
+
+      frames[f] = { rms, hz, vowel };
+
+      if (f % chunkSize === 0) {
+        trackerProgress.value = Math.round((f / totalFrames) * 100);
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+
+    trackerProgress.value = 100;
+    trackerAnalysisText.textContent = `Analyzed ${totalFrames} frames (${buffer.duration.toFixed(1)}s)`;
+    setTimeout(() => {
+      if (trackerMode === "auto" || trackerMode === "isolated") {
+        trackerAnalysisBar.hidden = true;
+      }
+    }, 1800);
+
+    return { hopSec, frames };
+  }
+
+  // Apply one tracked frame to Pink Trombone with exponential smoothing
+  function applyTrackedFrame(rawHz, rawRms, detectedVowel, rawCentroid) {
+    const gate = Number(gateSlider.value) / 100;
+    const smoothFactor = Number(smoothingSlider.value) / 100;
+    const alpha = Math.max(0.05, 1 - smoothFactor * 0.92);
+
+    // Map noise gate slider (0.01..0.80) to practical RMS threshold
+    const rmsThreshold = 0.008 + gate * 0.14;
+    smoothedRms += (rawRms - smoothedRms) * Math.max(0.18, alpha);
+    smoothedCentroid += (rawCentroid - smoothedCentroid) * 0.25;
+
+    const isVoiced = smoothedRms >= rmsThreshold;
+
+    if (ptAudioReady && pinkTromboneEl.intensity) {
+      const targetIntensity = isVoiced ? Math.min(1.0, (smoothedRms - rmsThreshold) * 6.5 + 0.35) : 0.0;
+      pinkTromboneEl.intensity.setTargetAtTime(targetIntensity, audioCtx.currentTime, 0.035);
+    }
+
+    if (isVoiced && rawHz > 0) {
+      const shiftedHz = clampPitchForSynth(rawHz * Math.pow(2, octaveShift));
+      smoothedPitchHz += (shiftedHz - smoothedPitchHz) * alpha;
+      applyPitch(smoothedPitchHz, true);
+    }
+
+    // Small hysteresis prevents vowel flickering on fast transients
+    if (isVoiced && detectedVowel) {
+      if (detectedVowel === lastDetectedVowel) {
+        vowelHoldCount = Math.min(10, vowelHoldCount + 1);
+      } else {
+        vowelHoldCount += 1;
+        if (vowelHoldCount >= 2 || smoothedRms > rmsThreshold * 2.2) {
+          lastDetectedVowel = detectedVowel;
+          vowelHoldCount = 0;
+          applyVowel(detectedVowel);
+        }
+      }
+    }
+  }
+
+  // Real-time tracker step called from the main requestAnimationFrame loop
+  function updateTrackerFromLiveSignal() {
+    if (trackerMode === "idle") return;
+
+    if (trackerMode === "mic" && micAnalyser && isMicFollowing) {
+      micAnalyser.getFloatTimeDomainData(trackerTimeBuf);
+      micAnalyser.getByteFrequencyData(trackerFreqBuf);
+      const rms = computeRms(trackerTimeBuf);
+      const hz = detectPitchAutocorrelation(trackerTimeBuf, audioCtx.sampleRate);
+      const { vowel, centroid } = mapSpectrumToVowel(trackerFreqBuf, audioCtx.sampleRate);
+      applyTrackedFrame(hz, rms, vowel, centroid);
+      return;
+    }
+
+    if ((trackerMode === "auto" || trackerMode === "isolated") && isBackingPlaying) {
+      // Live AnalyserNode tapped before backingGain (always works even if backing is muted)
+      backingAnalyser.getFloatTimeDomainData(trackerTimeBuf);
+      backingAnalyser.getByteFrequencyData(trackerFreqBuf);
+      let rms = computeRms(trackerTimeBuf);
+      let hz = detectPitchAutocorrelation(trackerTimeBuf, audioCtx.sampleRate);
+      const { vowel: liveVowel, centroid } = mapSpectrumToVowel(trackerFreqBuf, audioCtx.sampleRate);
+      let vowel = liveVowel;
+
+      // Blend with pre-analyzed frame data when playing a decoded AudioBuffer for sharper stability
+      if (mediaMode === "buffer" && analyzedFrames && backingBuffer) {
+        const elapsed = Math.max(0, audioCtx.currentTime - mediaStartAudioTime) % backingBuffer.duration;
+        const idx = Math.min(
+          analyzedFrames.frames.length - 1,
+          Math.floor(elapsed / analyzedFrames.hopSec)
+        );
+        const frame = analyzedFrames.frames[idx];
+        if (frame) {
+          rms = Math.max(rms, frame.rms);
+          if (hz <= 0 && frame.hz > 0) hz = frame.hz;
+          if (!vowel && frame.vowel) vowel = frame.vowel;
+        }
+      }
+
+      applyTrackedFrame(hz, rms, vowel, centroid);
+    }
+  }
+
+  // =========================================================
+  // Universal Audio & Video Importer
+  // =========================================================
+  function revokeMediaUrl() {
+    if (mediaObjectUrl) {
+      URL.revokeObjectURL(mediaObjectUrl);
+      mediaObjectUrl = null;
+    }
+  }
+
+  function enableMediaControls(enabled) {
+    backingPlayBtn.disabled = !enabled;
+    backingStopBtn.disabled = !enabled;
+    autoSingBtn.disabled = !enabled;
+    isolatedSynthBtn.disabled = !enabled;
+  }
+
   backingInput.addEventListener("change", async (event) => {
     const file = event.target.files && event.target.files[0];
     if (!file) return;
+
     try {
       await ensureAudioGraph();
+      stopBackingTrack();
+      stopAutoSing();
+      analyzedFrames = null;
+      revokeMediaUrl();
+      lastMediaName = file.name;
       trackNameEl.textContent = `Loading ${file.name}...`;
-      const arrayBuf = await file.arrayBuffer();
-      backingBuffer = await audioCtx.decodeAudioData(arrayBuf);
-      trackNameEl.textContent = `${file.name} (${backingBuffer.duration.toFixed(1)}s)`;
-      backingPlayBtn.disabled = false;
-      backingStopBtn.disabled = false;
-      clearError();
+      enableMediaControls(false);
+
+      // Attempt 1: Decode directly into AudioBuffer (best for audio files & fast offline analysis)
+      let decodedOk = false;
+      try {
+        const arrayBuf = await file.arrayBuffer();
+        backingBuffer = await audioCtx.decodeAudioData(arrayBuf);
+        mediaMode = "buffer";
+        decodedOk = true;
+        trackNameEl.textContent = `${file.name} (${backingBuffer.duration.toFixed(1)}s)`;
+        mediaModeNote.textContent = "Decoded in-memory buffer. Ready for Analyze & Auto-Sing or Isolated Synth generation.";
+        enableMediaControls(true);
+        clearError();
+      } catch (decodeErr) {
+        console.warn("decodeAudioData failed, falling back to MediaElementAudioSourceNode:", decodeErr);
+      }
+
+      // Attempt 2: Universal Fallback via hidden <video> element + MediaElementAudioSourceNode
+      if (!decodedOk) {
+        backingBuffer = null;
+        mediaMode = "element";
+        mediaObjectUrl = URL.createObjectURL(file);
+        mediaFallback.src = mediaObjectUrl;
+        mediaFallback.loop = true;
+        mediaFallback.muted = false;
+        mediaFallback.volume = 1.0;
+
+        if (!mediaElementSourceNode) {
+          mediaElementSourceNode = audioCtx.createMediaElementSource(mediaFallback);
+          mediaElementSourceNode.connect(backingPreGain);
+        }
+
+        await new Promise((resolve, reject) => {
+          const onReady = () => {
+            cleanup();
+            resolve();
+          };
+          const onErr = () => {
+            cleanup();
+            reject(new Error("Browser could not play this media container."));
+          };
+          const cleanup = () => {
+            mediaFallback.removeEventListener("loadedmetadata", onReady);
+            mediaFallback.removeEventListener("canplay", onReady);
+            mediaFallback.removeEventListener("error", onErr);
+          };
+          mediaFallback.addEventListener("loadedmetadata", onReady, { once: true });
+          mediaFallback.addEventListener("canplay", onReady, { once: true });
+          mediaFallback.addEventListener("error", onErr, { once: true });
+          mediaFallback.load();
+        });
+
+        const dur = Number.isFinite(mediaFallback.duration)
+          ? `${mediaFallback.duration.toFixed(1)}s`
+          : "streaming";
+        trackNameEl.textContent = `${file.name} (${dur})`;
+        mediaModeNote.textContent =
+          "Using live MediaElement fallback (video/container stream routed into backing bus). Auto-Sing tracks in real time during playback.";
+        enableMediaControls(true);
+        clearError();
+      }
     } catch (err) {
-      console.error("Backing track decode failed:", err);
+      console.error("Universal media import failed:", err);
+      mediaMode = "none";
       trackNameEl.textContent = "Load failed";
-      showError(`Could not decode audio file "${file.name}". Please try a standard .wav or .mp3 file.`);
+      enableMediaControls(false);
+      showError(
+        `Could not import "${file.name}" (${err.message || err}). Try a different audio or video file (.mp3, .wav, .m4a, .mp4, .webm).`
+      );
     }
   });
 
   async function playBackingTrack() {
-    if (!backingBuffer) return;
+    if (mediaMode === "none") return false;
     await ensureAudioGraph();
     stopBackingTrack();
+    applyBackingGain();
 
-    backingSource = audioCtx.createBufferSource();
-    backingSource.buffer = backingBuffer;
-    backingSource.loop = true;
-    backingSource.connect(backingGain);
-    backingSource.start(0);
-    isBackingPlaying = true;
-    backingPlayBtn.textContent = "Playing";
+    if (mediaMode === "buffer" && backingBuffer) {
+      backingSource = audioCtx.createBufferSource();
+      backingSource.buffer = backingBuffer;
+      backingSource.loop = true;
+      backingSource.connect(backingPreGain);
+      mediaStartAudioTime = audioCtx.currentTime;
+      backingSource.start(0);
+      isBackingPlaying = true;
+      backingPlayBtn.textContent = "Playing";
+      return true;
+    }
+
+    if (mediaMode === "element" && mediaFallback.src) {
+      try {
+        mediaFallback.currentTime = 0;
+        await mediaFallback.play();
+        isBackingPlaying = true;
+        backingPlayBtn.textContent = "Playing";
+        return true;
+      } catch (err) {
+        showError(`Playback blocked or failed (${err.message || err}). Tap Play Media again.`);
+        return false;
+      }
+    }
+    return false;
   }
 
   function stopBackingTrack() {
@@ -419,17 +897,222 @@
       }
       backingSource = null;
     }
+    if (mediaFallback && !mediaFallback.paused) {
+      try {
+        mediaFallback.pause();
+      } catch (e) {
+        // Ignore pause errors
+      }
+    }
     isBackingPlaying = false;
-    backingPlayBtn.textContent = "Play Track";
+    backingPlayBtn.textContent = "Play Media";
   }
+
+  // =========================================================
+  // Auto-Sing Tracker & Isolated Synth Controls
+  // =========================================================
+  function stopAutoSing() {
+    if (trackerMode === "auto" || trackerMode === "isolated") {
+      if (trackerMode === "isolated") {
+        isolatedSynthBtn.textContent = "Generate Isolated Synth";
+        isolatedSynthBtn.classList.remove("playing");
+        if (vocalRecorder && vocalRecorder.state === "recording") {
+          vocalRecorder.stop();
+        }
+        muteBackingToggle.checked = false;
+        backingVolume.value = String(savedBackingVol);
+        backingVolumeVal.textContent = `${savedBackingVol}%`;
+        applyBackingGain();
+      }
+      autoSingBtn.textContent = "Analyze & Auto-Sing";
+      autoSingBtn.classList.remove("playing");
+      setTrackerBadge("idle");
+    }
+  }
+
+  async function toggleAutoSing() {
+    if (trackerMode === "auto") {
+      stopAutoSing();
+      stopBackingTrack();
+      stopSinging();
+      return;
+    }
+    if (mediaMode === "none") {
+      showError("Import an audio or video file first to use Analyze & Auto-Sing.");
+      return;
+    }
+
+    stopSequence();
+    stopMicFollow();
+    stopAutoSing();
+
+    const ok = await startSinging();
+    if (!ok) return;
+
+    if (mediaMode === "buffer" && backingBuffer && !analyzedFrames) {
+      analyzedFrames = await analyzeAudioBuffer(backingBuffer);
+    }
+
+    const started = await playBackingTrack();
+    if (!started) return;
+
+    setTrackerBadge("auto");
+    autoSingBtn.textContent = "Stop Auto-Sing";
+    autoSingBtn.classList.add("playing");
+  }
+
+  async function toggleIsolatedSynth() {
+    if (trackerMode === "isolated") {
+      stopAutoSing();
+      stopBackingTrack();
+      stopSinging();
+      return;
+    }
+    if (mediaMode === "none") {
+      showError("Import an audio or video file first to generate an isolated synth track.");
+      return;
+    }
+
+    stopSequence();
+    stopMicFollow();
+    stopAutoSing();
+
+    // Save backing volume and mute backing output so only the synth vocal is heard & exported
+    savedBackingVol = Number(backingVolume.value) || 80;
+    muteBackingToggle.checked = true;
+    applyBackingGain();
+
+    const ok = await startSinging();
+    if (!ok) return;
+
+    if (mediaMode === "buffer" && backingBuffer && !analyzedFrames) {
+      analyzedFrames = await analyzeAudioBuffer(backingBuffer);
+    }
+
+    const started = await playBackingTrack();
+    if (!started) return;
+
+    setTrackerBadge("isolated");
+    isolatedSynthBtn.textContent = "Stop & Save Isolated Synth";
+    isolatedSynthBtn.classList.add("playing");
+
+    // Automatically start isolated synth vocal recording so user gets an instant export
+    if (typeof MediaRecorder !== "undefined" && (!vocalRecorder || vocalRecorder.state !== "recording")) {
+      await toggleVocalRecording();
+    }
+    exportNote.textContent = "Backing track muted. Playing & recording isolated Pink Trombone synth vocal...";
+  }
+
+  // Live Mic Follow toggle with clean error handling
+  function stopMicFollow() {
+    if (micSourceNode) {
+      try {
+        micSourceNode.disconnect();
+      } catch (e) {
+        // Ignore disconnect error
+      }
+      micSourceNode = null;
+    }
+    if (micStream) {
+      micStream.getTracks().forEach((t) => t.stop());
+      micStream = null;
+    }
+    isMicFollowing = false;
+    micFollowBtn.textContent = "Live Mic Follow";
+    micFollowBtn.classList.remove("tracking");
+    if (trackerMode === "mic") {
+      setTrackerBadge("idle");
+    }
+  }
+
+  async function toggleMicFollow() {
+    if (isMicFollowing) {
+      stopMicFollow();
+      stopSinging();
+      return;
+    }
+
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+      showError("Microphone access (getUserMedia) is not supported on this device or WebView.");
+      return;
+    }
+
+    stopSequence();
+    stopAutoSing();
+    stopBackingTrack();
+
+    try {
+      clearError();
+      await ensureAudioGraph();
+      const ok = await startSinging();
+      if (!ok) return;
+
+      micStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+
+      micSourceNode = audioCtx.createMediaStreamSource(micStream);
+      micAnalyser = audioCtx.createAnalyser();
+      micAnalyser.fftSize = 2048;
+      micAnalyser.smoothingTimeConstant = 0.35;
+      // Route mic ONLY to analyser (never speakers) to prevent feedback howl
+      micSourceNode.connect(micAnalyser);
+
+      isMicFollowing = true;
+      setTrackerBadge("mic");
+      micFollowBtn.textContent = "Stop Mic Follow";
+      micFollowBtn.classList.add("tracking");
+    } catch (err) {
+      console.error("Live Mic Follow error:", err);
+      stopMicFollow();
+      if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+        showError("Microphone permission denied. Allow microphone access in browser/Android app settings and try again.");
+      } else if (err && err.name === "NotFoundError") {
+        showError("No microphone input device was found.");
+      } else {
+        showError(`Could not start Live Mic Follow (${err.message || err}).`);
+      }
+    }
+  }
+
+  // Auto-Sing Event Listeners
+  autoSingBtn.addEventListener("click", toggleAutoSing);
+  isolatedSynthBtn.addEventListener("click", toggleIsolatedSynth);
+  micFollowBtn.addEventListener("click", toggleMicFollow);
+
+  muteBackingToggle.addEventListener("change", () => {
+    applyBackingGain();
+  });
+
+  gateSlider.addEventListener("input", () => {
+    gateVal.textContent = `${gateSlider.value}%`;
+  });
+
+  smoothingSlider.addEventListener("input", () => {
+    smoothingVal.textContent = `${smoothingSlider.value}%`;
+  });
+
+  octaveButtons.addEventListener("click", (event) => {
+    const btn = event.target.closest(".octave-chip[data-octave]");
+    if (!btn) return;
+    octaveShift = Number(btn.dataset.octave) || 0;
+    octaveButtons.querySelectorAll(".octave-chip").forEach((chip) => {
+      chip.classList.toggle("active", Number(chip.dataset.octave) === octaveShift);
+    });
+  });
 
   // Mixer Listeners
   backingVolume.addEventListener("input", () => {
     const val = Number(backingVolume.value);
     backingVolumeVal.textContent = `${val}%`;
-    if (backingGain && audioCtx) {
-      backingGain.gain.setTargetAtTime(val / 100, audioCtx.currentTime, 0.02);
+    if (val > 0 && muteBackingToggle.checked) {
+      muteBackingToggle.checked = false;
     }
+    applyBackingGain();
   });
 
   synthVolume.addEventListener("input", () => {
@@ -446,12 +1129,20 @@
     else startSinging();
   });
 
-  backingPlayBtn.addEventListener("click", playBackingTrack);
-  backingStopBtn.addEventListener("click", stopBackingTrack);
+  backingPlayBtn.addEventListener("click", () => {
+    if (isBackingPlaying) stopBackingTrack();
+    else playBackingTrack();
+  });
+  backingStopBtn.addEventListener("click", () => {
+    stopAutoSing();
+    stopBackingTrack();
+  });
   seqToggleBtn.addEventListener("click", toggleSequence);
 
   stopAllBtn.addEventListener("click", () => {
     stopSequence();
+    stopAutoSing();
+    stopMicFollow();
     stopSinging();
     stopBackingTrack();
   });
@@ -480,7 +1171,9 @@
     applyVowel(btn.dataset.vowel);
   });
 
-  // Recording Helpers
+  // =========================================================
+  // Recording Helpers (No 30s Cap, No Watermark)
+  // =========================================================
   function pickSupportedMime(candidates) {
     if (typeof MediaRecorder === "undefined") return "";
     for (const mime of candidates) {
@@ -645,13 +1338,15 @@
   // Real-Time Wireframe Singing Head Renderer
   function drawHead(now) {
     resizeCanvas();
+    updateTrackerFromLiveSignal();
+
     const w = canvas.width;
     const h = canvas.height;
     const cx = w * 0.5;
     const cy = h * 0.48;
     const scale = Math.min(w, h) * 0.38;
 
-    // Live loudness from AnalyserNode
+    // Live loudness from Synth AnalyserNode
     let rms = 0;
     if (synthAnalyser && timeDomainData) {
       synthAnalyser.getByteTimeDomainData(timeDomainData);
@@ -672,7 +1367,7 @@
     hudLevel.textContent = `Level: ${Math.round(smoothLevel * 100)}%`;
 
     // Pitch-driven hue shift (cyan low -> electric violet/magenta high)
-    const pitchNorm = Math.max(0, Math.min(1, (currentPitchHz - 85) / (660 - 85)));
+    const pitchNorm = Math.max(0, Math.min(1, (currentPitchHz - MIN_PITCH_HZ) / (MAX_PITCH_HZ - MIN_PITCH_HZ)));
     const mainColor = `hsl(${185 + pitchNorm * 130}, 100%, 60%)`;
     const glowColor = `hsla(${185 + pitchNorm * 130}, 100%, 58%, ${0.28 + smoothLevel * 0.55})`;
 
@@ -788,7 +1483,6 @@
       ctx.ellipse(side * eyeX, eyeY, eyeW, eyeH, 0, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Pupil
       ctx.fillStyle = "#ffffff";
       ctx.beginPath();
       ctx.arc(side * eyeX, eyeY - pitchNorm * eyeH * 0.25, scale * 0.032, 0, Math.PI * 2);
@@ -824,11 +1518,11 @@
     ctx.stroke();
 
     // Articulated Tongue curve driven by Pink Trombone tongue index & diameter
-    const tongueNormX = ((currentTongueIndex - 12) / (29 - 12)) * 2 - 1; // -1..1
+    const tongueNormX = ((currentTongueIndex - 12) / (29 - 12)) * 2 - 1;
     const tongueLift = ((4.0 - currentTongueDiam) / 2.0) * mouthHalfH * 0.7;
 
     ctx.save();
-    ctx.clip(); // keep tongue inside mouth aperture
+    ctx.clip();
     ctx.strokeStyle = "#00f0ff";
     ctx.fillStyle = "rgba(0, 240, 255, 0.32)";
     ctx.lineWidth = 1.8;

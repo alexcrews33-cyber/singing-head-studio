@@ -51,7 +51,7 @@
           </button>
         </div>
         <p class="helper-note" id="mediaModeNote">
-          Supports .mp3, .wav, .m4a, .ogg, .flac, .mp4, .webm, .mov (auto-falls back to streaming playback if decodeAudioData cannot parse a container).
+          Supports any audio or video file (auto-falls back to streaming playback if decodeAudioData cannot parse a container).
         </p>
       </section>
 
@@ -64,7 +64,7 @@
 
         <div class="tracker-btn-grid">
           <button id="autoSingBtn" class="btn btn-primary" type="button" disabled>
-            Play &amp; Auto-Sing
+            Analyze &amp; Auto-Sing
           </button>
           <button id="isolatedSynthBtn" class="btn btn-record-alt" type="button" disabled>
             Generate Isolated Synth
@@ -74,9 +74,19 @@
           </button>
         </div>
 
+        <label class="mute-toggle-row" for="muteBackingToggle">
+          <input id="muteBackingToggle" type="checkbox" />
+          <span>Mute Backing Track (hear &amp; export isolated synth only)</span>
+        </label>
+
+        <div class="tracker-analysis-bar" id="trackerAnalysisBar" hidden>
+          <span id="trackerAnalysisText">Ready to analyze</span>
+          <progress id="trackerProgress" value="0" max="100"></progress>
+        </div>
+
         <div class="slider-group tracker-sliders">
           <label for="gateSlider">
-            <span>Noise Gate / Pitch Sensitivity</span>
+            <span>Pitch Sensitivity / Noise Gate</span>
             <output id="gateVal" for="gateSlider">18%</output>
           </label>
           <input id="gateSlider" type="range" min="1" max="80" value="18" step="1" />
@@ -140,7 +150,7 @@
             <span>Pitch</span>
             <output id="pitchVal" for="pitchSlider">220 Hz</output>
           </label>
-          <input id="pitchSlider" type="range" min="85" max="660" value="220" step="1" />
+          <input id="pitchSlider" type="range" min="80" max="800" value="220" step="1" />
         </div>
 
         <div class="slider-group">
