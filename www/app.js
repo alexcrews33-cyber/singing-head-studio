@@ -99,6 +99,8 @@
 
   let ptElementReady = false;
   let ptAudioReady = false;
+  let ptFallbackActive = false;
+  let fallbackOscillator = null;
   let isSinging = false;
 
   // Universal Media State
@@ -304,15 +306,25 @@
     return `Could not initialize Pink Trombone AudioWorklet (${detail}). Check that pink-trombone.min.js and ./pink-trombone-worklet-processor.min.js are available from the app's www/ directory.`;
   }
 
+  function activatePinkTromboneFallback(err) {
+    ptFallbackActive = true;
+    setStatus("ready", "Basic Synth Ready");
+    showError(
+      `${pinkTromboneLoadErrorMessage(err)} Using a basic sine tone instead; vowel shaping is unavailable. Media playback remains available.`,
+    );
+    return true;
+  }
+
   async function ensurePinkTromboneReady() {
     await ensureAudioGraph();
-    if (ptAudioReady) return true;
+    if (ptAudioReady || ptFallbackActive) return true;
 
     if (!pinkTromboneEl || typeof pinkTromboneEl.setAudioContext !== "function") {
-      showError(
-        "Pink Trombone AudioWorklet failed to load. Confirm that pink-trombone.min.js and pink-trombone-worklet-processor.min.js are both present inside www/."
+      return activatePinkTromboneFallback(
+        new Error(
+          "Pink Trombone custom element is unavailable. Confirm both scripts are present in www/.",
+        ),
       );
-      return false;
     }
 
     try {
@@ -344,8 +356,7 @@
       return true;
     } catch (err) {
       console.error("Pink Trombone initialization error:", err);
-      showError(pinkTromboneLoadErrorMessage(err));
-      return false;
+      return activatePinkTromboneFallback(err);
     }
   }
 
@@ -360,6 +371,13 @@
     currentPitchHz = clamped;
     pitchVal.textContent = `${Math.round(clamped)} Hz`;
     hudPitch.textContent = `${Math.round(clamped)} Hz (${hzToNote(clamped)})`;
+    if (fallbackOscillator) {
+      fallbackOscillator.frequency.setTargetAtTime(
+        clamped,
+        audioCtx.currentTime,
+        0.02,
+      );
+    }
     if (updateSlider) {
       pitchSlider.value = Math.round(clamped);
     }
@@ -419,9 +437,25 @@
     const ok = await ensurePinkTromboneReady();
     if (!ok) return false;
     if (!isSinging) {
-      pinkTromboneEl.start();
-      if (pinkTromboneEl.intensity) {
-        pinkTromboneEl.intensity.setTargetAtTime(1.0, audioCtx.currentTime, 0.04);
+      if (ptFallbackActive) {
+        try {
+          fallbackOscillator = audioCtx.createOscillator();
+          fallbackOscillator.type = "sine";
+          fallbackOscillator.frequency.value = currentPitchHz;
+          fallbackOscillator.connect(synthAnalyser);
+          fallbackOscillator.start();
+        } catch (err) {
+          fallbackOscillator = null;
+          showError(
+            `The basic fallback tone could not start (${err.message || err}). Media playback remains available.`,
+          );
+          return false;
+        }
+      } else {
+        pinkTromboneEl.start();
+        if (pinkTromboneEl.intensity) {
+          pinkTromboneEl.intensity.setTargetAtTime(1.0, audioCtx.currentTime, 0.04);
+        }
       }
       isSinging = true;
       singToggleBtn.textContent = "Mute Synth";
@@ -432,7 +466,11 @@
   }
 
   function stopSinging() {
-    if (isSinging && ptAudioReady) {
+    if (isSinging && ptFallbackActive && fallbackOscillator) {
+      fallbackOscillator.stop();
+      fallbackOscillator.disconnect();
+      fallbackOscillator = null;
+    } else if (isSinging && ptAudioReady) {
       try {
         if (pinkTromboneEl.intensity) {
           pinkTromboneEl.intensity.setTargetAtTime(0.0, audioCtx.currentTime, 0.03);
@@ -445,7 +483,8 @@
     isSinging = false;
     singToggleBtn.textContent = "Sing";
     singToggleBtn.classList.remove("playing");
-    if (ptAudioReady) setStatus("ready", "Synth Ready");
+    if (ptFallbackActive) setStatus("ready", "Basic Synth Ready");
+    else if (ptAudioReady) setStatus("ready", "Synth Ready");
   }
 
   function stopSequence() {
