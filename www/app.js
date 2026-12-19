@@ -262,6 +262,48 @@
     }
   }
 
+  async function verifyPinkTromboneWorkletAsset() {
+    const workletPath = "./pink-trombone-worklet-processor.min.js";
+    let response;
+    try {
+      response = await fetch(workletPath, { cache: "no-store" });
+    } catch (err) {
+      throw new Error(
+        `Could not fetch ${workletPath}: ${err.message || err}`,
+        { cause: err },
+      );
+    }
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} while loading ${workletPath}`);
+    }
+
+    const source = await response.text();
+    if (!source.trim() || /^\s*(?:<!doctype html|<html\b)/i.test(source)) {
+      throw new Error(
+        `${workletPath} returned an empty response or HTML instead of JavaScript`,
+      );
+    }
+  }
+
+  function pinkTromboneLoadErrorMessage(err) {
+    const detail = err?.message || String(err);
+    if (/HTTP 404\b/.test(detail)) {
+      return `Pink Trombone AudioWorklet processor returned HTTP 404 for ./pink-trombone-worklet-processor.min.js. Confirm the file is present in www/ and copied into the app's public assets.`;
+    }
+    if (err?.name === "AbortError") {
+      return `Pink Trombone AudioWorklet loading was aborted (${detail}). Check that the worklet script is reachable and served from www/.`;
+    }
+    if (
+      err?.name === "SyntaxError" ||
+      err?.name === "NotSupportedError" ||
+      /registerProcessor|syntax|parse/i.test(detail)
+    ) {
+      return `Pink Trombone AudioWorklet could not parse or register its processor (${detail}). Check that pink-trombone-worklet-processor.min.js is valid JavaScript and registers "pink-trombone-worklet-processor".`;
+    }
+    return `Could not initialize Pink Trombone AudioWorklet (${detail}). Check that pink-trombone.min.js and ./pink-trombone-worklet-processor.min.js are available from the app's www/ directory.`;
+  }
+
   async function ensurePinkTromboneReady() {
     await ensureAudioGraph();
     if (ptAudioReady) return true;
@@ -276,6 +318,7 @@
     try {
       clearError();
       setStatus("ready", "Loading Worklet...");
+      await verifyPinkTromboneWorkletAsset();
 
       if (!ptElementReady) {
         await new Promise((resolve) => {
@@ -301,9 +344,7 @@
       return true;
     } catch (err) {
       console.error("Pink Trombone initialization error:", err);
-      showError(
-        `Could not initialize Pink Trombone AudioWorklet (${err.message || err}). Ensure pink-trombone.min.js and pink-trombone-worklet-processor.min.js are served from the same folder.`
-      );
+      showError(pinkTromboneLoadErrorMessage(err));
       return false;
     }
   }
